@@ -18,6 +18,7 @@
 import { constants, deflateSync, inflateSync } from 'node:zlib';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deflateZlib } from './deflate.ts';
 
 const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -499,14 +500,24 @@ function finalists(rgba, width, height) {
 
 function squeeze(rgba, width, height) {
   const cands = finalists(rgba, width, height);
-  // Final pass: each finalist at level 9, memLevel 9, under a few strategies.
+  // Final pass: the best few plans re-compressed. The top finalist also
+  // gets the optimal-parsing DEFLATE (deflate.ts); the zlib stream is kept
+  // whenever it is smaller. Only the default strategy is tried for the
+  // lower finalists, to bound the work.
   const FINAL = { level: 9, memLevel: 9 };
   let bestFile = null;
-  for (const cand of cands) {
-    for (const strategy of [constants.Z_DEFAULT_STRATEGY, constants.Z_FILTERED, constants.Z_RLE]) {
-      const zlib = deflateSync(cand.data, { ...FINAL, strategy });
-      const file = pngOfForm(width, height, cand.form, zlib);
-      if (bestFile === null || file.length < bestFile.length) bestFile = file;
+  const consider = (file) => {
+    if (bestFile === null || file.length < bestFile.length) bestFile = file;
+  };
+  for (let k = 0; k < cands.length; k++) {
+    const cand = cands[k];
+    if (k === 0) {
+      consider(pngOfForm(width, height, cand.form, deflateZlib(cand.data)));
+      for (const strategy of [constants.Z_DEFAULT_STRATEGY, constants.Z_FILTERED, constants.Z_RLE]) {
+        consider(pngOfForm(width, height, cand.form, deflateSync(cand.data, { ...FINAL, strategy })));
+      }
+    } else {
+      consider(pngOfForm(width, height, cand.form, deflateSync(cand.data, { ...FINAL, strategy: constants.Z_DEFAULT_STRATEGY })));
     }
   }
   return bestFile;

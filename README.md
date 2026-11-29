@@ -25,8 +25,12 @@ How it squeezes, per instance:
   compressed on its own with the bytes before it as dictionary). Each plan
   is weighed by zlib at level 6.
 - **DEFLATE.** The best few plans are re-compressed at level 9, memLevel 9,
-  under several strategies, and the smallest file wins.
+  under several strategies, and the smallest file wins. The top plan also
+  gets `deflate.ts`, a from-scratch optimal-parsing DEFLATE (hash-chain LZ77
+  with per-length best-distance breakpoints, dynamic programming over exact
+  Huffman costs, length-limited Huffman codes); the zlib stream is kept
+  whenever it is smaller.
 
-Practice set (make.fun's kit): about 703,000 points, beating the house
+Practice set (make.fun's kit): about 719,000 points, beating the house
 baseline (fixed-Paeth RGBA, about 420,000) on every instance, in about
-12 seconds for all 8.
+40 seconds for all 8.
