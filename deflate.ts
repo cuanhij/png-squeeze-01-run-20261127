@@ -494,7 +494,11 @@ function frequenciesOf(parse) {
 // ---------------------------------------------------------------------------
 const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
-function encodeDynamic(parse, litLen, distLen, w) {
+// Encode one symbol slice as one block (dynamic or fixed Huffman, whichever
+// is smaller); `isFinal` marks the last block of the stream. Returns the
+// block's bytes.
+
+function encodeDynamic(parse, litLen, distLen, w, isFinal = true) {
   // Trim the alphabets: HLIT and HDIST count the symbols up to the last
   // one with a nonzero code length.
   let hlit = 257;
@@ -555,7 +559,7 @@ function encodeDynamic(parse, litLen, distLen, w) {
   const { codes: litCodes } = canonicalCodes(litLen);
   const { codes: distCodes } = canonicalCodes(distLen);
 
-  w.write(1, 1); // BFINAL
+  w.write(isFinal ? 1 : 0, 1); // BFINAL
   w.write(2, 2); // BTYPE = dynamic
   w.write(hlit - 257, 5);
   w.write(hdist - 1, 5);
@@ -588,10 +592,10 @@ function encodeDynamic(parse, litLen, distLen, w) {
   w.writeCode(litCodes[256], litLen[256]); // end of block
 }
 
-function encodeFixed(parse, w) {
+function encodeFixed(parse, w, isFinal = true) {
   const { codes: litCodes } = canonicalCodes(FIXED_LIT_LEN);
   const { codes: distCodes } = canonicalCodes(FIXED_DIST_LEN);
-  w.write(1, 1); // BFINAL
+  w.write(isFinal ? 1 : 0, 1); // BFINAL
   w.write(1, 2); // BTYPE = fixed
   const { sym, dist } = parse;
   for (let k = 0; k < sym.length; k++) {
@@ -613,10 +617,46 @@ function encodeFixed(parse, w) {
   w.writeCode(litCodes[256], FIXED_LIT_LEN[256]);
 }
 
+// Encode a parse as several blocks, split at row boundaries (`rowLen` bytes
+// a row): each block gets its own dynamic Huffman tables, which adapts them
+// to the image's regions. `K` is the number of blocks; the split points are
+// the first symbol boundaries at or after each K-th of the rows. The blocks
+// share one bit stream (DEFLATE blocks do not start on a byte boundary).
+function encodeSplit(parse, dataLen, rowLen, K, capacity) {
+  const { sym, dist } = parse;
+  const pos = new Int32Array(sym.length + 1);
+  for (let k = 0; k < sym.length; k++) pos[k + 1] = pos[k] + (dist[k] === 0 ? 1 : sym[k]);
+  const rows = Math.floor(dataLen / rowLen);
+  const bounds = [];
+  for (let b = 1; b < K; b++) {
+    const targetByte = Math.floor((b * rows) / K) * rowLen;
+    let lo = 0;
+    let hi = sym.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pos[mid] < targetByte) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && lo < sym.length) bounds.push(lo);
+  }
+  const parts = [...bounds, sym.length];
+  const w = new BitWriter(capacity);
+  let start = 0;
+  for (let p = 0; p < parts.length; p++) {
+    const end = parts[p];
+    if (end <= start) continue;
+    const sub = { sym: sym.slice(start, end), dist: dist.slice(start, end) };
+    const f = frequenciesOf(sub);
+    encodeDynamic(sub, buildLengths(f.litFreq, 15), buildLengths(f.distFreq, 15), w, p === parts.length - 1);
+    start = end;
+  }
+  return w.finish();
+}
+
 // ---------------------------------------------------------------------------
 // Public entry: the zlib stream of `data`.
 // ---------------------------------------------------------------------------
-export function deflateZlib(data) {
+export function deflateZlib(data, rowLen = 0) {
   const m = computeMatches(data);
   // Parse 1: fixed-Huffman costs.
   const fixedCosts = costsOf(FIXED_LIT_LEN, FIXED_DIST_LEN);
@@ -627,7 +667,8 @@ export function deflateZlib(data) {
   // Parse 2: dynamic costs from parse 1.
   const dynCosts = costsOf(litLen, distLen);
   const parse2 = optimalParse(data, m, dynCosts.litCost, dynCosts.lenCost, dynCosts.distCost);
-  // Encode the better parse: parse 2 dynamic, parse 2 fixed, parse 1 dynamic.
+  // Encode the better parse: parse 2 dynamic, parse 2 fixed, parse 1 dynamic,
+  // and parse 2 split into row-aligned blocks (each with its own tables).
   let best = null;
   const tries = [];
   {
@@ -645,6 +686,9 @@ export function deflateZlib(data) {
     const w = new BitWriter(data.length + 1024);
     encodeDynamic(parse1, litLen, distLen, w);
     tries.push(w.finish());
+  }
+  if (rowLen > 0) {
+    for (const K of [2, 4, 8, 16]) tries.push(encodeSplit(parse2, data.length, rowLen, K, data.length + 1024));
   }
   for (const t of tries) if (best === null || t.length < best.length) best = t;
   // zlib wrapper: header for 32K window, level 9, then adler-32.

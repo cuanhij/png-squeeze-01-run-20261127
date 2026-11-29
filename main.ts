@@ -512,7 +512,7 @@ function squeeze(rgba, width, height) {
   for (let k = 0; k < cands.length; k++) {
     const cand = cands[k];
     if (k === 0) {
-      consider(pngOfForm(width, height, cand.form, deflateZlib(cand.data)));
+      consider(pngOfForm(width, height, cand.form, deflateZlib(cand.data, width * cand.form.bpp + 1)));
       for (const strategy of [constants.Z_DEFAULT_STRATEGY, constants.Z_FILTERED, constants.Z_RLE]) {
         consider(pngOfForm(width, height, cand.form, deflateSync(cand.data, { ...FINAL, strategy })));
       }
